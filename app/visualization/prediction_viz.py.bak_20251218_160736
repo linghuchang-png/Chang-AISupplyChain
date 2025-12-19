@@ -1,0 +1,801 @@
+#!/usr/bin/env python
+# -*- coding: utf-8 -*-
+
+"""
+预测结果可视化模块
+
+提供模型预测结果的可视化功能，包括实际值vs预测值分析、预测趋势图等。
+使用Plotly绘制交互式图表。
+"""
+
+import pandas as pd
+import numpy as np
+import plotly.express as px
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+import logging
+
+# 获取日志记录器
+logger = logging.getLogger(__name__)
+
+
+def plot_predictions(actual, predicted, date_col=None, title=None, prediction_intervals=None):
+    """
+    绘制预测值与实际值对比图
+    
+    参数:
+        actual: pandas.Series或numpy.array, 实际值
+        predicted: pandas.Series或numpy.array, 预测值
+        date_col: pandas.Series或numpy.array, 日期值，如果为None则使用索引
+        title: str, 图表标题，如果为None则自动生成
+        prediction_intervals: dict, 预测区间，格式为{level: {'lower': lower_bounds, 'upper': upper_bounds}}
+            例如：{0.95: {'lower': lower_95, 'upper': upper_95}}
+            
+    返回:
+        plotly.graph_objs.Figure: Plotly图表对象
+    """
+    try:
+        # 检查数据是否有效
+        if actual is None or predicted is None or len(actual) == 0 or len(predicted) == 0:
+            logger.warning("数据无效，无法绘制预测图")
+            # 返回空的图表
+            fig = go.Figure()
+            fig.update_layout(title="没有有效的数据可供显示")
+            return fig
+        
+        # 将数据转换为numpy数组
+        actual_array = np.array(actual)
+        predicted_array = np.array(predicted)
+        
+        # 如果长度不同，可能需要截断或填充
+        min_length = min(len(actual_array), len(predicted_array))
+        actual_array = actual_array[:min_length]
+        predicted_array = predicted_array[:min_length]
+        
+        # 创建x轴数据
+        if date_col is not None:
+            # 使用提供的日期
+            x_data = np.array(date_col)[:min_length]
+        else:
+            # 使用索引
+            x_data = np.arange(min_length)
+        
+        # 创建图表
+        fig = go.Figure()
+        
+        # 添加实际值
+        fig.add_trace(go.Scatter(
+            x=x_data,
+            y=actual_array,
+            mode='lines+markers',
+            name='实际值',
+            line=dict(color='blue', width=2)
+        ))
+        
+        # 添加预测值
+        fig.add_trace(go.Scatter(
+            x=x_data,
+            y=predicted_array,
+            mode='lines+markers',
+            name='预测值',
+            line=dict(color='red', width=2)
+        ))
+        
+        # 添加预测区间（如果提供）
+        if prediction_intervals is not None:
+            for level, interval in prediction_intervals.items():
+                if 'lower' in interval and 'upper' in interval:
+                    lower_array = np.array(interval['lower'])[:min_length]
+                    upper_array = np.array(interval['upper'])[:min_length]
+                    
+                    # 添加区间填充
+                    fig.add_trace(go.Scatter(
+                        x=np.concatenate([x_data, x_data[::-1]]),
+                        y=np.concatenate([lower_array, upper_array[::-1]]),
+                        fill='toself',
+                        fillcolor=f'rgba(255, 0, 0, 0.1)',
+                        line=dict(color='rgba(255, 0, 0, 0)'),
+                        name=f'{int(level*100)}%置信区间',
+                        showlegend=True
+                    ))
+        
+        # 计算评估指标
+        mse = mean_squared_error(actual_array, predicted_array)
+        rmse = np.sqrt(mse)
+        mae = mean_absolute_error(actual_array, predicted_array)
+        r2 = r2_score(actual_array, predicted_array)
+        
+        # 设置图表布局
+        fig.update_layout(
+            title=title or "预测值 vs 实际值比较",
+            xaxis_title="时间" if date_col is not None else "样本索引",
+            yaxis_title="值",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            annotations=[
+                dict(
+                    x=0.01, y=0.95, 
+                    xref="paper", yref="paper",
+                    text=f"RMSE: {rmse:.4f}<br>MAE: {mae:.4f}<br>R²: {r2:.4f}",
+                    showarrow=False,
+                    bgcolor="rgba(255, 255, 255, 0.7)",
+                    bordercolor="black",
+                    borderwidth=1
+                )
+            ],
+            template="plotly_white"
+        )
+        
+        # 设置图表交互性
+        fig.update_layout(
+            hovermode="x unified",
+            legend_title="数据系列"
+        )
+        
+        return fig
+        
+    except Exception as e:
+        logger.exception(f"绘制预测图出错: {str(e)}")
+        # 返回错误信息图表
+        fig = go.Figure()
+        fig.update_layout(title=f"图表生成出错: {str(e)}")
+        return fig
+
+
+def plot_forecast(historical, forecast, date_col=None, value_col=None, title=None, prediction_intervals=None):
+    """
+    绘制历史数据和未来预测图
+    
+    参数:
+        historical: pandas.DataFrame, 历史数据
+        forecast: pandas.DataFrame, 预测数据
+        date_col: str, 日期列名，如果为None则自动查找
+        value_col: str, 值列名，如果为None则自动查找
+        title: str, 图表标题，如果为None则自动生成
+        prediction_intervals: dict, 预测区间，格式为{level: {'lower': lower_bounds, 'upper': upper_bounds}}
+            
+    返回:
+        plotly.graph_objs.Figure: Plotly图表对象
+    """
+    try:
+        # 检查数据是否有效
+        if historical is None or historical.empty:
+            logger.warning("历史数据为空，无法绘制预测图")
+            # 返回空的图表
+            fig = go.Figure()
+            fig.update_layout(title="没有有效的历史数据可供显示")
+            return fig
+        
+        if forecast is None or forecast.empty:
+            logger.warning("预测数据为空，无法绘制预测图")
+            # 返回空的图表
+            fig = go.Figure()
+            fig.update_layout(title="没有有效的预测数据可供显示")
+            return fig
+        
+        # 如果未指定日期列，查找可能的日期列
+        if date_col is None:
+            for col in ['日期', 'date', 'time', 'timestamp', 'datetime', 'index']:
+                if col in historical.columns and col in forecast.columns:
+                    date_col = col
+                    break
+        
+            # 如果仍然没有找到，使用索引
+            if date_col is None:
+                logger.warning("未找到日期列，使用索引代替")
+                # 返回使用索引的图表
+                if isinstance(historical.index, pd.DatetimeIndex) and isinstance(forecast.index, pd.DatetimeIndex):
+                    historical = historical.reset_index()
+                    forecast = forecast.reset_index()
+                    date_col = 'index'
+                else:
+                    historical['_index'] = np.arange(len(historical))
+                    forecast['_index'] = np.arange(len(historical), len(historical) + len(forecast))
+                    date_col = '_index'
+        
+        # 如果未指定值列，查找可能的值列
+        if value_col is None:
+            for col in ['价格', '交货期', '预测价格', '预测交货期', 'price', 'delivery', 'value']:
+                if col in historical.columns and col in forecast.columns:
+                    value_col = col
+                    break
+            
+            # 如果仍然没有找到，使用第一个共同的数值列
+            if value_col is None:
+                h_num_cols = historical.select_dtypes(include=np.number).columns
+                f_num_cols = forecast.select_dtypes(include=np.number).columns
+                common_cols = set(h_num_cols).intersection(set(f_num_cols))
+                common_cols = [col for col in common_cols if col != date_col]
+                
+                if common_cols:
+                    value_col = common_cols[0]
+                else:
+                    logger.warning("未找到共同的值列，无法绘制预测图")
+                    # 返回空的图表
+                    fig = go.Figure()
+                    fig.update_layout(title="未找到共同的值列，请指定要分析的列")
+                    return fig
+        
+        # 创建图表
+        fig = go.Figure()
+        
+        # 添加历史数据
+        fig.add_trace(go.Scatter(
+            x=historical[date_col],
+            y=historical[value_col],
+            mode='lines',
+            name='历史数据',
+            line=dict(color='blue', width=2)
+        ))
+        
+        # 添加预测数据
+        fig.add_trace(go.Scatter(
+            x=forecast[date_col],
+            y=forecast[value_col],
+            mode='lines',
+            name='预测',
+            line=dict(color='red', width=2, dash='dash')
+        ))
+        
+        # 添加预测区间（如果提供）
+        if prediction_intervals is not None:
+            for level, interval in prediction_intervals.items():
+                if 'lower' in interval and 'upper' in interval:
+                    # 添加区间填充
+                    fig.add_trace(go.Scatter(
+                        x=np.concatenate([forecast[date_col], forecast[date_col][::-1]]),
+                        y=np.concatenate([interval['lower'], interval['upper'][::-1]]),
+                        fill='toself',
+                        fillcolor=f'rgba(255, 0, 0, 0.1)',
+                        line=dict(color='rgba(255, 0, 0, 0)'),
+                        name=f'{int(level*100)}%置信区间',
+                        showlegend=True
+                    ))
+        
+        # 添加垂直线分隔历史数据和预测
+        if len(historical) > 0 and len(forecast) > 0:
+            last_historical_date = historical[date_col].iloc[-1]
+            
+            fig.add_vline(
+                x=last_historical_date,
+                line_dash="dash",
+                line_color="gray",
+                annotation_text="预测开始",
+                annotation_position="top right"
+            )
+        
+        # 设置图表布局
+        fig.update_layout(
+            title=title or f"{value_col} 预测趋势图",
+            xaxis_title="时间",
+            yaxis_title=value_col,
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            template="plotly_white"
+        )
+        
+        # 设置图表交互性
+        fig.update_layout(
+            hovermode="x unified",
+            legend_title="数据系列"
+        )
+        
+        return fig
+        
+    except Exception as e:
+        logger.exception(f"绘制预测趋势图出错: {str(e)}")
+        # 返回错误信息图表
+        fig = go.Figure()
+        fig.update_layout(title=f"图表生成出错: {str(e)}")
+        return fig
+
+
+def plot_feature_importance(model, feature_names, title=None, top_n=None):
+    """
+    绘制特征重要性图
+    
+    参数:
+        model: 训练好的模型，需要有feature_importances_属性
+        feature_names: list, 特征名称列表
+        title: str, 图表标题，如果为None则自动生成
+        top_n: int, 显示前n个重要特征，如果为None则显示所有
+        
+    返回:
+        plotly.graph_objs.Figure: Plotly图表对象
+    """
+    try:
+        # 检查模型是否具有feature_importances_属性
+        if not hasattr(model, 'feature_importances_'):
+            logger.warning("模型不具有feature_importances_属性，无法绘制特征重要性图")
+            # 返回空的图表
+            fig = go.Figure()
+            fig.update_layout(title="当前模型不支持特征重要性分析")
+            return fig
+        
+        # 获取特征重要性
+        importances = model.feature_importances_
+        
+        # 确保特征名称和重要性长度一致
+        if len(importances) != len(feature_names):
+            logger.warning(f"特征名称数量 ({len(feature_names)}) 与特征重要性数量 ({len(importances)}) 不一致")
+            # 如果不一致，使用索引作为名称
+            feature_names = [f"特征 {i}" for i in range(len(importances))]
+        
+        # 创建特征重要性数据框
+        importance_df = pd.DataFrame({
+            '特征': feature_names,
+            '重要性': importances
+        }).sort_values('重要性', ascending=False)
+        
+        # 如果指定了top_n，只显示前n个特征
+        if top_n is not None and top_n > 0 and top_n < len(importance_df):
+            importance_df = importance_df.head(top_n)
+        
+        # 创建水平条形图
+        fig = px.bar(
+            importance_df,
+            y='特征',
+            x='重要性',
+            orientation='h',
+            title=title or "特征重要性分析",
+            labels={'特征': '特征名称', '重要性': '相对重要性'},
+            color='重要性',
+            color_continuous_scale='Viridis'
+        )
+        
+        # 设置图表布局
+        fig.update_layout(
+            xaxis_title="重要性得分",
+            yaxis_title="特征",
+            yaxis=dict(autorange="reversed"),  # 让最重要的特征显示在顶部
+            coloraxis_showscale=False,  # 隐藏颜色比例尺
+            template="plotly_white"
+        )
+        
+        return fig
+        
+    except Exception as e:
+        logger.exception(f"绘制特征重要性图出错: {str(e)}")
+        # 返回错误信息图表
+        fig = go.Figure()
+        fig.update_layout(title=f"图表生成出错: {str(e)}")
+        return fig
+
+
+def plot_residuals(actual, predicted, date_col=None, title=None):
+    """
+    绘制残差分析图
+    
+    参数:
+        actual: pandas.Series或numpy.array, 实际值
+        predicted: pandas.Series或numpy.array, 预测值
+        date_col: pandas.Series或numpy.array, 日期值，如果为None则使用索引
+        title: str, 图表标题，如果为None则自动生成
+        
+    返回:
+        plotly.graph_objs.Figure: Plotly图表对象，包含残差时间序列、残差直方图和残差散点图
+    """
+    try:
+        # 检查数据是否有效
+        if actual is None or predicted is None or len(actual) == 0 or len(predicted) == 0:
+            logger.warning("数据无效，无法绘制残差分析图")
+            # 返回空的图表
+            fig = go.Figure()
+            fig.update_layout(title="没有有效的数据可供显示")
+            return fig
+        
+        # 将数据转换为numpy数组
+        actual_array = np.array(actual)
+        predicted_array = np.array(predicted)
+        
+        # 如果长度不同，可能需要截断
+        min_length = min(len(actual_array), len(predicted_array))
+        actual_array = actual_array[:min_length]
+        predicted_array = predicted_array[:min_length]
+        
+        # 计算残差
+        residuals = actual_array - predicted_array
+        
+        # 创建x轴数据
+        if date_col is not None:
+            # 使用提供的日期
+            x_data = np.array(date_col)[:min_length]
+            x_title = "时间"
+        else:
+            # 使用索引
+            x_data = np.arange(min_length)
+            x_title = "样本索引"
+        
+        # 创建子图
+        fig = make_subplots(
+            rows=2, cols=2,
+            subplot_titles=("残差时间序列", "残差直方图", "实际值 vs 预测值", "残差 vs 预测值"),
+            specs=[[{"colspan": 2}, None], [{}, {}]],
+            vertical_spacing=0.12
+        )
+        
+        # 1. 残差时间序列
+        fig.add_trace(
+            go.Scatter(
+                x=x_data,
+                y=residuals,
+                mode='lines+markers',
+                name='残差',
+                marker=dict(color='blue'),
+                line=dict(color='blue')
+            ),
+            row=1, col=1
+        )
+        
+        # 添加零线
+        fig.add_shape(
+            type="line",
+            x0=x_data[0], y0=0,
+            x1=x_data[-1], y1=0,
+            line=dict(color="red", width=2, dash="dash"),
+            row=1, col=1
+        )
+        
+        # 2. 残差直方图
+        fig.add_trace(
+            go.Histogram(
+                x=residuals,
+                name='残差分布',
+                marker=dict(color='green'),
+                nbinsx=30
+            ),
+            row=2, col=1
+        )
+        
+        # 3. 残差 vs 预测值散点图
+        fig.add_trace(
+            go.Scatter(
+                x=predicted_array,
+                y=residuals,
+                mode='markers',
+                name='残差 vs 预测值',
+                marker=dict(color='purple')
+            ),
+            row=2, col=2
+        )
+        
+        # 添加零线
+        fig.add_shape(
+            type="line",
+            x0=min(predicted_array), y0=0,
+            x1=max(predicted_array), y1=0,
+            line=dict(color="red", width=2, dash="dash"),
+            row=2, col=2
+        )
+        
+        # 计算统计量
+        mean_residual = np.mean(residuals)
+        std_residual = np.std(residuals)
+        
+        # 设置图表布局
+        fig.update_layout(
+            title=title or "残差分析",
+            height=700,
+            showlegend=False,
+            annotations=[
+                dict(
+                    x=0.01, y=0.98,
+                    xref="paper", yref="paper",
+                    text=f"残差均值: {mean_residual:.4f}<br>残差标准差: {std_residual:.4f}",
+                    showarrow=False,
+                    bgcolor="rgba(255, 255, 255, 0.7)",
+                    bordercolor="black",
+                    borderwidth=1
+                )
+            ],
+            template="plotly_white"
+        )
+        
+        # 设置轴标题
+        fig.update_xaxes(title_text=x_title, row=1, col=1)
+        fig.update_yaxes(title_text="残差", row=1, col=1)
+        
+        fig.update_xaxes(title_text="残差", row=2, col=1)
+        fig.update_yaxes(title_text="频数", row=2, col=1)
+        
+        fig.update_xaxes(title_text="预测值", row=2, col=2)
+        fig.update_yaxes(title_text="残差", row=2, col=2)
+        
+        return fig
+        
+    except Exception as e:
+        logger.exception(f"绘制残差分析图出错: {str(e)}")
+        # 返回错误信息图表
+        fig = go.Figure()
+        fig.update_layout(title=f"图表生成出错: {str(e)}")
+        return fig
+
+
+def plot_model_comparison(models_results, metric='RMSE', title=None):
+    """
+    绘制模型比较图
+    
+    参数:
+        models_results: dict, 模型评估结果，格式为{model_name: {metric1: value1, metric2: value2, ...}}
+        metric: str, 用于比较的指标，默认为'RMSE'
+        title: str, 图表标题，如果为None则自动生成
+        
+    返回:
+        plotly.graph_objs.Figure: Plotly图表对象
+    """
+    try:
+        # 检查数据是否有效
+        if not models_results or not isinstance(models_results, dict):
+            logger.warning("模型评估结果无效，无法绘制比较图")
+            # 返回空的图表
+            fig = go.Figure()
+            fig.update_layout(title="没有有效的模型评估结果可供显示")
+            return fig
+        
+        # 提取各模型的指标值
+        model_names = []
+        metric_values = []
+        
+        for model_name, results in models_results.items():
+            if metric in results:
+                model_names.append(model_name)
+                metric_values.append(results[metric])
+            else:
+                logger.warning(f"模型 '{model_name}' 没有指标 '{metric}'")
+        
+        if not model_names:
+            logger.warning(f"没有找到指标 '{metric}'，无法绘制比较图")
+            # 返回空的图表
+            fig = go.Figure()
+            fig.update_layout(title=f"没有找到指标 '{metric}'，请检查数据")
+            return fig
+        
+        # 创建条形图
+        fig = go.Figure()
+        
+        # 添加条形
+        fig.add_trace(go.Bar(
+            x=model_names,
+            y=metric_values,
+            marker_color=px.colors.qualitative.Plotly,
+            text=np.round(metric_values, 4),
+            textposition='auto'
+        ))
+        This_metric = 'R²' if metric == 'r2' or metric == 'R2' or metric == 'R²' else metric
+        # 设置图表布局
+        fig.update_layout(
+            title=title or f"模型 {This_metric} 比较",
+            xaxis_title="模型",
+            yaxis_title=This_metric,
+            template="plotly_white"
+        )
+        
+        # 如果是R²指标，值越大越好，其他指标值越小越好
+        is_r2 = metric.lower() in ['r2', 'r²']
+        best_idx = np.argmax(metric_values) if is_r2 else np.argmin(metric_values)
+        best_model = model_names[best_idx]
+        best_value = metric_values[best_idx]
+        
+        # 添加最佳模型标注
+        fig.add_annotation(
+            x=best_model,
+            y=best_value,
+            text="最佳模型",
+            showarrow=True,
+            arrowhead=1,
+            ax=0,
+            ay=-40
+        )
+        
+        return fig
+        
+    except Exception as e:
+        logger.exception(f"绘制模型比较图出错: {str(e)}")
+        # 返回错误信息图表
+        fig = go.Figure()
+        fig.update_layout(title=f"图表生成出错: {str(e)}")
+        return fig
+
+
+def plot_learning_curve(train_sizes, train_scores, test_scores, title=None):
+    """
+    绘制学习曲线图
+    
+    参数:
+        train_sizes: numpy.array, 训练集大小
+        train_scores: numpy.array, 训练集得分，形状为(len(train_sizes), n_cv)
+        test_scores: numpy.array, 测试集得分，形状为(len(train_sizes), n_cv)
+        title: str, 图表标题，如果为None则自动生成
+        
+    返回:
+        plotly.graph_objs.Figure: Plotly图表对象
+    """
+    try:
+        # 检查数据是否有效
+        if (train_sizes is None or train_scores is None or test_scores is None or 
+                len(train_sizes) == 0 or len(train_scores) == 0 or len(test_scores) == 0):
+            logger.warning("学习曲线数据无效，无法绘制学习曲线图")
+            # 返回空的图表
+            fig = go.Figure()
+            fig.update_layout(title="没有有效的学习曲线数据可供显示")
+            return fig
+        
+        # 计算平均值和标准差
+        train_scores_mean = np.mean(train_scores, axis=1)
+        train_scores_std = np.std(train_scores, axis=1)
+        test_scores_mean = np.mean(test_scores, axis=1)
+        test_scores_std = np.std(test_scores, axis=1)
+        
+        # 创建图表
+        fig = go.Figure()
+        
+        # 添加训练集得分
+        fig.add_trace(go.Scatter(
+            x=train_sizes,
+            y=train_scores_mean,
+            mode='lines+markers',
+            name='训练集得分',
+            line=dict(color='blue', width=2)
+        ))
+        
+        # 添加训练集置信区间
+        fig.add_trace(go.Scatter(
+            x=np.concatenate([train_sizes, train_sizes[::-1]]),
+            y=np.concatenate([
+                train_scores_mean + train_scores_std,
+                (train_scores_mean - train_scores_std)[::-1]
+            ]),
+            fill='toself',
+            fillcolor='rgba(0, 0, 255, 0.1)',
+            line=dict(color='rgba(0, 0, 255, 0)'),
+            name='训练集置信区间',
+            showlegend=True
+        ))
+        
+        # 添加测试集得分
+        fig.add_trace(go.Scatter(
+            x=train_sizes,
+            y=test_scores_mean,
+            mode='lines+markers',
+            name='测试集得分',
+            line=dict(color='red', width=2)
+        ))
+        
+        # 添加测试集置信区间
+        fig.add_trace(go.Scatter(
+            x=np.concatenate([train_sizes, train_sizes[::-1]]),
+            y=np.concatenate([
+                test_scores_mean + test_scores_std,
+                (test_scores_mean - test_scores_std)[::-1]
+            ]),
+            fill='toself',
+            fillcolor='rgba(255, 0, 0, 0.1)',
+            line=dict(color='rgba(255, 0, 0, 0)'),
+            name='测试集置信区间',
+            showlegend=True
+        ))
+        
+        # 设置图表布局
+        fig.update_layout(
+            title=title or "学习曲线",
+            xaxis_title="训练样本数量",
+            yaxis_title="得分",
+            legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
+            template="plotly_white"
+        )
+        
+        # 设置图表交互性
+        fig.update_layout(
+            hovermode="x unified",
+            legend_title="数据系列"
+        )
+        
+        return fig
+        
+    except Exception as e:
+        logger.exception(f"绘制学习曲线图出错: {str(e)}")
+        # 返回错误信息图表
+        fig = go.Figure()
+        fig.update_layout(title=f"图表生成出错: {str(e)}")
+        return fig
+
+
+if __name__ == "__main__":
+    # 测试函数
+    import numpy as np
+    from sklearn.ensemble import RandomForestRegressor
+    from sklearn.model_selection import learning_curve
+    from sklearn.datasets import make_regression
+    
+    # 设置日志格式
+    logging.basicConfig(
+        level=logging.INFO,
+        format='%(asctime)s - %(name)s - %(levelname)s - %(message)s'
+    )
+    
+    # 生成测试数据
+    np.random.seed(42)
+    
+    # 生成随机回归数据
+    X, y = make_regression(n_samples=100, n_features=10, noise=10, random_state=42)
+    
+    # 创建日期范围
+    date_range = pd.date_range(start='2023-01-01', end='2023-04-10', periods=100)
+    
+    # 分割训练测试集
+    train_size = 70
+    X_train, X_test = X[:train_size], X[train_size:]
+    y_train, y_test = y[:train_size], y[train_size:]
+    dates_train, dates_test = date_range[:train_size], date_range[train_size:]
+    
+    # 训练随机森林模型
+    model = RandomForestRegressor(n_estimators=100, random_state=42)
+    model.fit(X_train, y_train)
+    
+    # 预测
+    y_pred = model.predict(X_test)
+    
+    # 创建特征名称
+    feature_names = [f"特征{i}" for i in range(X.shape[1])]
+    
+    # 创建历史和预测数据
+    historical_data = pd.DataFrame({
+        '日期': dates_train,
+        '价格': y_train
+    })
+    
+    forecast_data = pd.DataFrame({
+        '日期': dates_test,
+        '价格': y_pred
+    })
+    
+    # 创建模型比较数据
+    models_results = {
+        '随机森林': {'RMSE': 15.2, 'MAE': 12.1, 'R²': 0.85},
+        '线性回归': {'RMSE': 20.5, 'MAE': 16.3, 'R²': 0.78},
+        'XGBoost': {'RMSE': 14.1, 'MAE': 11.5, 'R²': 0.88},
+        'SVR': {'RMSE': 18.7, 'MAE': 14.9, 'R²': 0.80}
+    }
+    
+    # 计算学习曲线
+    train_sizes = np.linspace(0.1, 1.0, 5)
+    train_sizes, train_scores, test_scores = learning_curve(
+        model, X, y, train_sizes=train_sizes, cv=5, scoring='neg_mean_squared_error'
+    )
+    
+    # 将负MSE转换为正值便于理解
+    train_scores = -train_scores
+    test_scores = -test_scores
+    
+    # 测试预测图
+    print("测试预测图...")
+    fig1 = plot_predictions(y_test, y_pred, date_col=dates_test)
+    
+    # 测试预测趋势图
+    print("测试预测趋势图...")
+    fig2 = plot_forecast(historical_data, forecast_data)
+    
+    # 测试特征重要性图
+    print("测试特征重要性图...")
+    fig3 = plot_feature_importance(model, feature_names)
+    
+    # 测试残差分析图
+    print("测试残差分析图...")
+    fig4 = plot_residuals(y_test, y_pred, date_col=dates_test)
+    
+    # 测试模型比较图
+    print("测试模型比较图...")
+    fig5 = plot_model_comparison(models_results)
+    
+    # 测试学习曲线图
+    print("测试学习曲线图...")
+    fig6 = plot_learning_curve(train_sizes, train_scores, test_scores)
+    
+    # 如果在Jupyter环境中，可以显示图表
+    # fig1.show()
+    # fig2.show()
+    # fig3.show()
+    # fig4.show()
+    # fig5.show()
+    # fig6.show()
+    
+    print("测试完成!")
